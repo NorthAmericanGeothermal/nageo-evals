@@ -232,11 +232,11 @@ button,input,select,textarea{font-family:inherit;}
 .tpl-field-box.cover-type .tpl-field-tag{background:#64748b;}
 .tpl-field-box.cover-type.selected{border-color:#facc15;background:rgba(250,204,21,.18);}
 .tpl-field-box.cover-type.selected .tpl-field-tag{background:#facc15;color:#1a1a1a;}
-.tpl-field-tag{position:absolute;top:-1.8cqw;left:-2px;font-size:1.3cqw;font-weight:700;background:rgba(67,160,71,.9);color:#fff;padding:.2cqw .8cqw;border-radius:4px;white-space:nowrap;pointer-events:none;}
+.tpl-field-tag{position:absolute;top:1px;left:1px;max-width:calc(100% - 4px);font-size:1.1cqw;font-weight:700;background:rgba(67,160,71,.92);color:#fff;padding:.15cqw .6cqw;border-radius:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.6;pointer-events:none;}
 .tpl-field-box.selected .tpl-field-tag{background:#facc15;color:#1a1a1a;}
 .tpl-badge-box{position:absolute;border:2px solid #3b82f6;background:rgba(59,130,246,.18);cursor:move;}
 .tpl-badge-box.selected{border-color:#facc15;background:rgba(250,204,21,.18);}
-.tpl-badge-tag{position:absolute;top:-1.8cqw;left:-2px;font-size:1.3cqw;font-weight:700;background:#3b82f6;color:#fff;padding:.2cqw .8cqw;border-radius:4px;white-space:nowrap;pointer-events:none;}
+.tpl-badge-tag{position:absolute;top:1px;left:1px;max-width:calc(100% - 4px);font-size:1.1cqw;font-weight:700;background:#3b82f6;color:#fff;padding:.15cqw .6cqw;border-radius:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.6;pointer-events:none;}
 .tpl-badge-box.selected .tpl-badge-tag{background:#facc15;color:#1a1a1a;}
 .tpl-field-handle{position:absolute;right:-6px;bottom:-6px;width:13px;height:13px;border-radius:50%;background:#facc15;border:2px solid #1a1a1a;cursor:nwse-resize;}
 .tpl-snap-guide-v{position:absolute;top:0;bottom:0;width:0;border-left:1.5px dashed #22d3ee;pointer-events:none;z-index:30;}
@@ -1360,12 +1360,12 @@ function clampPct(v, max){ return Math.max(0, Math.min(max, v)); }
 // catch near-misses, not fight normal free placement.
 var SNAP_THRESHOLD = 0.6;
 function getSnapCandidates(excludeKey){
-  var xs=[], ws=[], hs=[], rights=[], ys=[];
+  var xs=[], ws=[], hs=[], rights=[], ys=[], bottoms=[];
   fieldsOnActivePage().forEach(function(f){
     if (f.key === excludeKey) return;
-    xs.push(f.x); ws.push(f.w); hs.push(f.h); rights.push(round2(f.x+f.w)); ys.push(f.y);
+    xs.push(f.x); ws.push(f.w); hs.push(f.h); rights.push(round2(f.x+f.w)); ys.push(f.y); bottoms.push(round2(f.y+f.h));
   });
-  return { xs:xs, ws:ws, hs:hs, rights:rights, ys:ys };
+  return { xs:xs, ws:ws, hs:hs, rights:rights, ys:ys, bottoms:bottoms };
 }
 function nearestSnap(value, candidates){
   var best = null, bestDist = SNAP_THRESHOLD;
@@ -1376,19 +1376,32 @@ function nearestSnap(value, candidates){
   return best;
 }
 // Returns the snapped x/y for a move, plus where (if anywhere) to draw the
-// dashed guide lines — matches this field's LEFT edge to another field's
-// left or right edge, and its TOP edge to another field's top.
+// dashed guide lines. Checks BOTH edges on each axis against every other
+// field's edges (their left AND right; their top AND bottom) — so a box
+// snaps whether you're lining its left up with another's left, or dropping
+// its top edge to click directly onto the bottom edge of the box above it
+// (stacking a column with no gap), whichever is closer.
 function computeSnappedMove(f, rawX, rawY){
   var snap = getSnapCandidates(f.key);
+  var edgesX = snap.xs.concat(snap.rights);
+  var edgesY = snap.ys.concat(snap.bottoms);
   var result = { x: round2(rawX), y: round2(rawY), guideV: null, guideH: null };
-  var sx = nearestSnap(rawX, snap.xs);
-  if (sx != null) { result.x = sx; result.guideV = sx; }
-  else {
-    var sr = nearestSnap(round2(rawX + f.w), snap.rights);
-    if (sr != null) { result.x = round2(sr - f.w); result.guideV = sr; }
+
+  var matchLeft = nearestSnap(rawX, edgesX);
+  var matchRight = nearestSnap(round2(rawX + f.w), edgesX);
+  if (matchLeft != null && (matchRight == null || Math.abs(matchLeft-rawX) <= Math.abs(matchRight-(rawX+f.w)))) {
+    result.x = matchLeft; result.guideV = matchLeft;
+  } else if (matchRight != null) {
+    result.x = round2(matchRight - f.w); result.guideV = matchRight;
   }
-  var sy = nearestSnap(rawY, snap.ys);
-  if (sy != null) { result.y = sy; result.guideH = sy; }
+
+  var matchTop = nearestSnap(rawY, edgesY);
+  var matchBottom = nearestSnap(round2(rawY + f.h), edgesY);
+  if (matchTop != null && (matchBottom == null || Math.abs(matchTop-rawY) <= Math.abs(matchBottom-(rawY+f.h)))) {
+    result.y = matchTop; result.guideH = matchTop;
+  } else if (matchBottom != null) {
+    result.y = round2(matchBottom - f.h); result.guideH = matchBottom;
+  }
   return result;
 }
 // Returns the snapped w/h for a resize, plus guide line position — matches
@@ -1405,6 +1418,10 @@ function computeSnappedResize(f, rawW, rawH){
   }
   var sh = nearestSnap(rawH, snap.hs);
   if (sh != null) { result.h = sh; result.guideH = round2(f.y + sh); }
+  else {
+    var sBottomEdge = nearestSnap(round2(f.y + rawH), snap.ys.concat(snap.bottoms));
+    if (sBottomEdge != null) { result.h = round2(sBottomEdge - f.y); result.guideH = sBottomEdge; }
+  }
   return result;
 }
 function setSnapGuideV(pct){
@@ -1438,17 +1455,25 @@ function onCanvasMouseMove(e){
     t.x = Math.min(canvasDrag.startX, p.x); t.y = Math.min(canvasDrag.startY, p.y);
     t.w = Math.abs(p.x - canvasDrag.startX); t.h = Math.abs(p.y - canvasDrag.startY);
     var dSnap = getSnapCandidates(null);
+    var dEdgesX = dSnap.xs.concat(dSnap.rights);
+    var dEdgesY = dSnap.ys.concat(dSnap.bottoms);
     var dGuideV = null, dGuideH = null;
-    var dsx = nearestSnap(t.x, dSnap.xs);
+    var dsx = nearestSnap(t.x, dEdgesX);
     if (dsx != null) { t.x = dsx; dGuideV = dsx; }
+    var dsy = nearestSnap(t.y, dEdgesY);
+    if (dsy != null) { t.y = dsy; dGuideH = dsy; }
     var dsw = nearestSnap(t.w, dSnap.ws);
     if (dsw != null) { t.w = dsw; dGuideV = round2(t.x+t.w); }
     else {
-      var dsr = nearestSnap(round2(t.x+t.w), dSnap.rights);
+      var dsr = nearestSnap(round2(t.x+t.w), dEdgesX);
       if (dsr != null) { t.w = round2(dsr - t.x); dGuideV = dsr; }
     }
     var dsh = nearestSnap(t.h, dSnap.hs);
     if (dsh != null) { t.h = dsh; dGuideH = round2(t.y+t.h); }
+    else {
+      var dsb = nearestSnap(round2(t.y+t.h), dEdgesY);
+      if (dsb != null) { t.h = round2(dsb - t.y); dGuideH = dsb; }
+    }
     drawTempBox(t);
     setSnapGuideV(dGuideV); setSnapGuideH(dGuideH);
   } else if (canvasDrag.mode === 'move') {
@@ -1636,7 +1661,7 @@ function duplicateSelectedField(){
   var copy = JSON.parse(JSON.stringify(f));
   copy.key = uniqueKey(slugify(copy.label || copy.key) + 'Copy');
   copy.aiSuggested = false;
-  copy.y = round2(Math.min(100 - copy.h, f.y + f.h + 1)); // drop it just below the original
+  copy.y = round2(Math.min(100 - copy.h, f.y + f.h)); // directly below, touching — no gap, no drag needed for a stacked column
   editingTpl.fields.push(copy);
   selectedFieldKey = copy.key;
   tplDirty = true; setTplSaveStatus('pending');
