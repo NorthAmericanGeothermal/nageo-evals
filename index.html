@@ -239,6 +239,8 @@ button,input,select,textarea{font-family:inherit;}
 .tpl-badge-tag{position:absolute;top:-1.8cqw;left:-2px;font-size:1.3cqw;font-weight:700;background:#3b82f6;color:#fff;padding:.2cqw .8cqw;border-radius:4px;white-space:nowrap;pointer-events:none;}
 .tpl-badge-box.selected .tpl-badge-tag{background:#facc15;color:#1a1a1a;}
 .tpl-field-handle{position:absolute;right:-6px;bottom:-6px;width:13px;height:13px;border-radius:50%;background:#facc15;border:2px solid #1a1a1a;cursor:nwse-resize;}
+.tpl-snap-guide-v{position:absolute;top:0;bottom:0;width:0;border-left:1.5px dashed #22d3ee;pointer-events:none;z-index:30;}
+.tpl-snap-guide-h{position:absolute;left:0;right:0;height:0;border-top:1.5px dashed #22d3ee;pointer-events:none;z-index:30;}
 .tpl-panel-col{width:320px;min-width:280px;border-left:1px solid var(--glass-border);padding:1.5rem;overflow-y:auto;max-height:calc(100vh - 61px);position:sticky;top:61px;}
 .tpl-panel-hint{font-size:13px;color:var(--text-dim);line-height:1.5;padding-top:1rem;}
 .tpl-save-status{font-size:12.5px;color:var(--text-dimmer);display:flex;align-items:center;gap:6px;}
@@ -1334,6 +1336,8 @@ function renderTplCanvas(){
       + (badgeSelected ? '<div class="tpl-badge-handle" onmousedown="onBadgeHandleMouseDown(event)"></div>' : '')
       + '</div>';
   }
+  html += '<div class="tpl-snap-guide-v" id="tplSnapGuideX" style="display:none;"></div>';
+  html += '<div class="tpl-snap-guide-h" id="tplSnapGuideY" style="display:none;"></div>';
   html += '</div>';
   wrap.innerHTML = html;
 }
@@ -1347,6 +1351,76 @@ function canvasPct(e){
 }
 function round2(n){ return Math.round(n*100)/100; }
 function clampPct(v, max){ return Math.max(0, Math.min(max, v)); }
+
+// ── SNAP-TO-ALIGN — while drawing, moving, or resizing a field, its edges
+// and size snap to match other fields already placed on the SAME page, so
+// a column of repeated cells (same width, same left edge, same height)
+// lines up naturally instead of needing pixel-perfect manual dragging.
+// Threshold is in percentage points of the page — small enough to only
+// catch near-misses, not fight normal free placement.
+var SNAP_THRESHOLD = 0.6;
+function getSnapCandidates(excludeKey){
+  var xs=[], ws=[], hs=[], rights=[], ys=[];
+  fieldsOnActivePage().forEach(function(f){
+    if (f.key === excludeKey) return;
+    xs.push(f.x); ws.push(f.w); hs.push(f.h); rights.push(round2(f.x+f.w)); ys.push(f.y);
+  });
+  return { xs:xs, ws:ws, hs:hs, rights:rights, ys:ys };
+}
+function nearestSnap(value, candidates){
+  var best = null, bestDist = SNAP_THRESHOLD;
+  candidates.forEach(function(c){
+    var d = Math.abs(c - value);
+    if (d < bestDist) { bestDist = d; best = c; }
+  });
+  return best;
+}
+// Returns the snapped x/y for a move, plus where (if anywhere) to draw the
+// dashed guide lines — matches this field's LEFT edge to another field's
+// left or right edge, and its TOP edge to another field's top.
+function computeSnappedMove(f, rawX, rawY){
+  var snap = getSnapCandidates(f.key);
+  var result = { x: round2(rawX), y: round2(rawY), guideV: null, guideH: null };
+  var sx = nearestSnap(rawX, snap.xs);
+  if (sx != null) { result.x = sx; result.guideV = sx; }
+  else {
+    var sr = nearestSnap(round2(rawX + f.w), snap.rights);
+    if (sr != null) { result.x = round2(sr - f.w); result.guideV = sr; }
+  }
+  var sy = nearestSnap(rawY, snap.ys);
+  if (sy != null) { result.y = sy; result.guideH = sy; }
+  return result;
+}
+// Returns the snapped w/h for a resize, plus guide line position — matches
+// this field's WIDTH or its resulting right edge to another field's, and
+// its HEIGHT to another field's, so a column of cells ends up truly identical.
+function computeSnappedResize(f, rawW, rawH){
+  var snap = getSnapCandidates(f.key);
+  var result = { w: round2(Math.max(2,rawW)), h: round2(Math.max(1.5,rawH)), guideV: null, guideH: null };
+  var sw = nearestSnap(rawW, snap.ws);
+  if (sw != null) { result.w = sw; result.guideV = round2(f.x + sw); }
+  else {
+    var sr = nearestSnap(round2(f.x + rawW), snap.rights);
+    if (sr != null) { result.w = round2(sr - f.x); result.guideV = sr; }
+  }
+  var sh = nearestSnap(rawH, snap.hs);
+  if (sh != null) { result.h = sh; result.guideH = round2(f.y + sh); }
+  return result;
+}
+function setSnapGuideV(pct){
+  var el = document.getElementById('tplSnapGuideX');
+  if (!el) return;
+  if (pct == null) { el.style.display='none'; }
+  else { el.style.display='block'; el.style.left = pct+'%'; }
+}
+function setSnapGuideH(pct){
+  var el = document.getElementById('tplSnapGuideY');
+  if (!el) return;
+  if (pct == null) { el.style.display='none'; }
+  else { el.style.display='block'; el.style.top = pct+'%'; }
+}
+function hideSnapGuides(){ setSnapGuideV(null); setSnapGuideH(null); }
+
 
 function onCanvasMouseDown(e){
   if (e.target.closest('.tpl-field-box') || e.target.closest('.tpl-badge-box')) return; // handled by their own mousedown handlers
@@ -1363,21 +1437,40 @@ function onCanvasMouseMove(e){
     var t = canvasDrag.temp;
     t.x = Math.min(canvasDrag.startX, p.x); t.y = Math.min(canvasDrag.startY, p.y);
     t.w = Math.abs(p.x - canvasDrag.startX); t.h = Math.abs(p.y - canvasDrag.startY);
+    var dSnap = getSnapCandidates(null);
+    var dGuideV = null, dGuideH = null;
+    var dsx = nearestSnap(t.x, dSnap.xs);
+    if (dsx != null) { t.x = dsx; dGuideV = dsx; }
+    var dsw = nearestSnap(t.w, dSnap.ws);
+    if (dsw != null) { t.w = dsw; dGuideV = round2(t.x+t.w); }
+    else {
+      var dsr = nearestSnap(round2(t.x+t.w), dSnap.rights);
+      if (dsr != null) { t.w = round2(dsr - t.x); dGuideV = dsr; }
+    }
+    var dsh = nearestSnap(t.h, dSnap.hs);
+    if (dsh != null) { t.h = dsh; dGuideH = round2(t.y+t.h); }
     drawTempBox(t);
+    setSnapGuideV(dGuideV); setSnapGuideH(dGuideH);
   } else if (canvasDrag.mode === 'move') {
     var f = fieldByKey(canvasDrag.key);
     if (!f) return;
     var dx = p.x - canvasDrag.startX, dy = p.y - canvasDrag.startY;
-    f.x = round2(clampPct(canvasDrag.origX + dx, 100 - f.w));
-    f.y = round2(clampPct(canvasDrag.origY + dy, 100 - f.h));
+    var rawX = clampPct(canvasDrag.origX + dx, 100 - f.w);
+    var rawY = clampPct(canvasDrag.origY + dy, 100 - f.h);
+    var snappedMove = computeSnappedMove(f, rawX, rawY);
+    f.x = snappedMove.x; f.y = snappedMove.y;
     updateFieldBoxDom(f);
+    setSnapGuideV(snappedMove.guideV); setSnapGuideH(snappedMove.guideH);
   } else if (canvasDrag.mode === 'resize') {
     var f2 = fieldByKey(canvasDrag.key);
     if (!f2) return;
     var dw = p.x - canvasDrag.startX, dh = p.y - canvasDrag.startY;
-    f2.w = round2(Math.max(2, Math.min(100 - f2.x, canvasDrag.origW + dw)));
-    f2.h = round2(Math.max(1.5, Math.min(100 - f2.y, canvasDrag.origH + dh)));
+    var rawW = Math.min(100 - f2.x, canvasDrag.origW + dw);
+    var rawH = Math.min(100 - f2.y, canvasDrag.origH + dh);
+    var snappedResize = computeSnappedResize(f2, rawW, rawH);
+    f2.w = snappedResize.w; f2.h = snappedResize.h;
     updateFieldBoxDom(f2);
+    setSnapGuideV(snappedResize.guideV); setSnapGuideH(snappedResize.guideH);
   } else if (canvasDrag.mode === 'badge-move') {
     var badge = editingTpl.page_num_badge;
     if (!badge) return;
@@ -1401,6 +1494,7 @@ function updateBadgeBoxDom(badge){
 function onCanvasMouseUp(){
   document.removeEventListener('mousemove', onCanvasMouseMove);
   document.removeEventListener('mouseup', onCanvasMouseUp);
+  hideSnapGuides();
   if (!canvasDrag) return;
   if (canvasDrag.mode === 'draw') {
     var t = canvasDrag.temp;
@@ -1437,6 +1531,7 @@ function onFieldMouseDown(e, key){
   function up(ev){
     document.removeEventListener('mouseup', up);
     document.removeEventListener('mousemove', onCanvasMouseMove);
+    hideSnapGuides();
     var moved = Math.abs(ev.clientX-startClientX) >= 3 || Math.abs(ev.clientY-startClientY) >= 3;
     if (moved) { f.aiSuggested = false; tplDirty = true; setTplSaveStatus('pending'); }
     canvasDrag = null;
@@ -1455,6 +1550,7 @@ function onHandleMouseDown(e, key){
   function up(){
     document.removeEventListener('mouseup', up);
     document.removeEventListener('mousemove', onCanvasMouseMove);
+    hideSnapGuides();
     f.aiSuggested = false;
     tplDirty = true; setTplSaveStatus('pending');
     canvasDrag = null;
@@ -1530,6 +1626,41 @@ async function runAiCheckForBoxes(){
     if (btn) { btn.disabled = false; btn.textContent = '🤖 AI Check for Boxes'; }
   }
 }
+// Clones the selected field with every size/style property intact — the
+// fast path for building a column of matching cells: duplicate, drag the
+// copy into place (it'll snap to the original's width/left edge), retype
+// its label/key, repeat.
+function duplicateSelectedField(){
+  var f = selectedFieldKey ? fieldByKey(selectedFieldKey) : null;
+  if (!f) return;
+  var copy = JSON.parse(JSON.stringify(f));
+  copy.key = uniqueKey(slugify(copy.label || copy.key) + 'Copy');
+  copy.aiSuggested = false;
+  copy.y = round2(Math.min(100 - copy.h, f.y + f.h + 1)); // drop it just below the original
+  editingTpl.fields.push(copy);
+  selectedFieldKey = copy.key;
+  tplDirty = true; setTplSaveStatus('pending');
+  renderTplCanvas(); renderTplFieldPanel();
+}
+// Copies size + visual style (not position, key, label, or data type) from
+// another field on this page onto the selected one — for fixing cells you
+// already placed that don't quite match a column, without redrawing them.
+function applyMatchStyle(){
+  var sel = document.getElementById('tplMatchFromSelect');
+  var donorKey = sel && sel.value;
+  if (!donorKey) { showToast('Pick a field to copy from first.'); return; }
+  var f = fieldByKey(selectedFieldKey);
+  var donor = fieldByKey(donorKey);
+  if (!f || !donor) return;
+  f.w = donor.w; f.h = donor.h; f.fontPx = donor.fontPx; f.color = donor.color;
+  f.weight = donor.weight; f.align = donor.align;
+  if (f.type !== 'cover' && donor.type !== 'cover') { f.cover = donor.cover; f.coverColor = donor.coverColor; }
+  f.aiSuggested = false;
+  tplDirty = true; setTplSaveStatus('pending');
+  updateFieldBoxDom(f);
+  renderTplFieldPanel();
+  showToast('Copied size and style from "' + (donor.label || donor.key) + '".');
+}
 function deleteSelectedField(){
   if (!selectedFieldKey) return;
   if (!confirm('Delete this field? If it\'s used in any saved evaluations, its value just stops appearing on the form and in exports.')) return;
@@ -1581,7 +1712,21 @@ function renderTplFieldPanel(){
       + (f.cover ? '<div class="field-row"><label class="field-label">Cover color</label><input class="field-input" type="color" value="'+(f.coverColor||'#ffffff')+'" oninput="updFieldLive(\'coverColor\',this.value)"></div>' : '')
     )
     + (isCover ? '<div class="field-row"><label class="field-label">Box color</label><input class="field-input" type="color" value="'+(f.coverColor||'#ffffff')+'" oninput="updFieldLive(\'coverColor\',this.value)"></div>' : '')
+    + buildMatchStyleHtml(f)
+    + '<button class="btn btn-sm" style="width:100%;margin-top:14px;" onclick="duplicateSelectedField()">📋 Duplicate field (same size &amp; style)</button>'
     + '<button class="btn btn-sm" style="width:100%;color:#fca5a5;margin-top:8px;" onclick="deleteSelectedField()">Delete field</button>';
+}
+// Dropdown of every OTHER field on this page, for "copy size & style from…" —
+// only shown once there's something to copy from.
+function buildMatchStyleHtml(f){
+  var others = fieldsOnActivePage().filter(function(x){ return x.key !== f.key; });
+  if (!others.length) return '';
+  return '<div class="field-row" style="margin-top:14px;border-top:1px solid var(--glass-border);padding-top:14px;">'
+    + '<label class="field-label">Match size &amp; style from another field on this page</label>'
+    + '<select class="field-input" id="tplMatchFromSelect"><option value="">— choose a field —</option>'
+    + others.map(function(o){ return '<option value="'+esc(o.key)+'">'+esc(o.label||o.key)+'</option>'; }).join('')
+    + '</select></div>'
+    + '<button class="btn btn-sm" style="width:100%;" onclick="applyMatchStyle()">📐 Copy size &amp; style</button>';
 }
 // Typing/dragging a text, number, or color input — updates the data model
 // and, where it's actually visible on the canvas (position/size, the label
