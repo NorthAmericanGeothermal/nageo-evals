@@ -296,9 +296,18 @@ button,input,select,textarea{font-family:inherit;}
   <div id="templatesView">
     <div class="dash-hdr">
       <div class="dash-title">Templates</div>
+      <button class="btn btn-sm" onclick="showTemplatesArchive()">🗄️ Archive</button>
       <button class="btn btn-accent" onclick="openNewTemplateModal()">+ New Template</button>
     </div>
     <div class="templates-grid" id="templatesGrid"></div>
+  </div>
+
+  <div id="templatesArchiveView" style="display:none;max-width:1000px;margin:0 auto;padding:2rem 1.25rem 4rem;">
+    <div class="dash-hdr">
+      <button class="editor-back" onclick="showTemplatesList()">← Back to Templates</button>
+      <div class="dash-title">Archived Templates</div>
+    </div>
+    <div class="templates-grid" id="templatesArchiveGrid"></div>
   </div>
 
   <div id="editorView">
@@ -505,6 +514,12 @@ function hcpResultsHtml(customers){
 // ══════════════════════════════════════════════════════════
 var templates = [];
 function tplById(id){ return templates.find(function(t){ return t.id === id; }); }
+// Archived templates stay in the same `templates` array (loaded once,
+// unfiltered) so tplById() can still resolve them for any evaluation that
+// was already built from one — archiving never breaks an existing
+// evaluation. These two helpers are just view filters on top of that.
+function activeTemplates(){ return templates.filter(function(t){ return !t.archived_at; }); }
+function archivedTemplates(){ return templates.filter(function(t){ return !!t.archived_at; }); }
 async function loadTemplates(){
   var r = await sb.from('templates').select('*').order('name');
   if (r.error) { console.warn('[templates] load failed', r.error); templates = []; showToast('Could not load templates: ' + r.error.message); return; }
@@ -570,6 +585,8 @@ async function showDashboard(){
   document.getElementById('editorView').style.display='none';
   document.getElementById('templatesView').style.display='none';
   document.getElementById('templateEditorView').style.display='none';
+  var archiveEl = document.getElementById('templatesArchiveView');
+  if (archiveEl) archiveEl.style.display='none';
   document.getElementById('dashboardView').style.display='block';
   setActiveNav('evals');
   stopAutosave();
@@ -664,11 +681,12 @@ async function openNewEvalModal(){
   await loadTemplates(); // pick up any templates created/edited since login
   var sel = document.getElementById('newEvalTemplate');
   var btn = document.getElementById('newEvalGoBtn');
-  if (!templates.length) {
+  var active = activeTemplates();
+  if (!active.length) {
     sel.innerHTML = '<option value="">No templates yet</option>';
     btn.disabled = true;
   } else {
-    sel.innerHTML = templates.map(function(t){ return '<option value="'+t.id+'">'+esc(t.name)+'</option>'; }).join('');
+    sel.innerHTML = active.map(function(t){ return '<option value="'+t.id+'">'+esc(t.name)+'</option>'; }).join('');
     btn.disabled = false;
   }
   document.getElementById('newEvalModal').classList.add('open');
@@ -995,6 +1013,7 @@ async function showTemplatesList(){
   document.getElementById('dashboardView').style.display='none';
   document.getElementById('editorView').style.display='none';
   document.getElementById('templateEditorView').style.display='none';
+  document.getElementById('templatesArchiveView').style.display='none';
   document.getElementById('templatesView').style.display='block';
   setActiveNav('templates');
   stopAutosave();
@@ -1003,8 +1022,9 @@ async function showTemplatesList(){
 }
 function renderTemplatesList(){
   var el = document.getElementById('templatesGrid');
-  if (!templates.length) { el.innerHTML = '<div class="dash-empty"><div class="dash-empty-icon">🗂️</div>No templates yet — click "New Template" to create one.</div>'; return; }
-  el.innerHTML = templates.map(function(t){
+  var active = activeTemplates();
+  if (!active.length) { el.innerHTML = '<div class="dash-empty"><div class="dash-empty-icon">🗂️</div>No templates yet — click "New Template" to create one.</div>'; return; }
+  el.innerHTML = active.map(function(t){
     var thumb = (t.pages && t.pages[0]) || '';
     var fieldCount = (t.fields||[]).length;
     var pageCount = (t.pages||[]).length;
@@ -1012,7 +1032,7 @@ function renderTemplatesList(){
       + '<div class="tpl-card-thumb" onclick="openTemplateEditor(\''+t.id+'\')">' + (thumb ? '<img src="'+esc(thumb)+'" crossorigin="anonymous">' : '<div class="tpl-card-noimg">No pages yet — click Edit to add some</div>') + '</div>'
       + '<div class="tpl-card-name" onclick="openTemplateEditor(\''+t.id+'\')">'+esc(t.name)+'</div>'
       + '<div class="tpl-card-meta">'+pageCount+' page'+(pageCount===1?'':'s')+' · '+fieldCount+' field'+(fieldCount===1?'':'s')+'</div>'
-      + '<div class="tpl-card-actions"><button class="btn btn-sm" onclick="openTemplateEditor(\''+t.id+'\')">Edit</button><button class="btn btn-sm" onclick="deleteTemplate(\''+t.id+'\',\''+esc(t.name).replace(/'/g,"\\'")+'\')" style="color:#fca5a5">Delete</button></div>'
+      + '<div class="tpl-card-actions"><button class="btn btn-sm" onclick="openTemplateEditor(\''+t.id+'\')">Edit</button><button class="btn btn-sm" onclick="archiveTemplate(\''+t.id+'\',\''+esc(t.name).replace(/'/g,"\\'")+'\')" style="color:#fca5a5">Archive</button></div>'
       + '</div>';
   }).join('');
 }
@@ -1031,11 +1051,51 @@ async function createTemplate(){
   templates.push(r.data);
   openTemplateEditor(r.data.id);
 }
-async function deleteTemplate(id, name){
-  if (!confirm('Delete template "'+name+'"? Evaluations already created from it keep their saved data, but you won\'t be able to open or export them from this template anymore. This can\'t be undone.')) return;
-  await sb.from('templates').delete().eq('id', id);
-  showToast('Template deleted.');
+// ── Archive, never delete — a template is only ever soft-removed (its row
+// stays in the database with archived_at set), so it can always be brought
+// back, and any evaluation already built from it keeps working either way.
+// No hard-delete path exists anywhere in the UI on purpose. ──
+async function archiveTemplate(id, name){
+  if (!confirm('Move template "'+name+'" to the archive? It\'ll disappear from this list and won\'t be offered for new evaluations, but nothing is deleted — restore it anytime from the Archive. Evaluations already using it keep working.')) return;
+  await sb.from('templates').update({ archived_at: new Date().toISOString() }).eq('id', id);
+  showToast('Template archived — restore it anytime from the Archive.');
   await showTemplatesList();
+}
+
+// ── Templates archive — browse and restore anything ever archived. ──
+async function showTemplatesArchive(){
+  document.getElementById('dashboardView').style.display='none';
+  document.getElementById('editorView').style.display='none';
+  document.getElementById('templateEditorView').style.display='none';
+  document.getElementById('templatesView').style.display='none';
+  document.getElementById('templatesArchiveView').style.display='block';
+  setActiveNav('templates');
+  stopAutosave();
+  await loadTemplates();
+  renderTemplatesArchiveGrid();
+}
+function renderTemplatesArchiveGrid(){
+  var el = document.getElementById('templatesArchiveGrid');
+  var archived = archivedTemplates();
+  if (!archived.length) { el.innerHTML = '<div class="dash-empty"><div class="dash-empty-icon">🗄️</div>Nothing archived — templates you archive from the main list show up here, restorable anytime.</div>'; return; }
+  el.innerHTML = archived.map(function(t){
+    var thumb = (t.pages && t.pages[0]) || '';
+    var fieldCount = (t.fields||[]).length;
+    var pageCount = (t.pages||[]).length;
+    var archivedDate = t.archived_at ? new Date(t.archived_at).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}) : '';
+    return '<div class="tpl-card">'
+      + '<div class="tpl-card-thumb" style="filter:grayscale(1);opacity:.55;">' + (thumb ? '<img src="'+esc(thumb)+'" crossorigin="anonymous">' : '<div class="tpl-card-noimg">No pages</div>') + '</div>'
+      + '<div class="tpl-card-name">'+esc(t.name)+'</div>'
+      + '<div class="tpl-card-meta">'+pageCount+' page'+(pageCount===1?'':'s')+' · '+fieldCount+' field'+(fieldCount===1?'':'s')+' · archived '+esc(archivedDate)+'</div>'
+      + '<div class="tpl-card-actions"><button class="btn btn-sm btn-accent" style="width:100%;" onclick="restoreTemplate(\''+t.id+'\',\''+esc(t.name).replace(/'/g,"\\'")+'\')">↩️ Restore</button></div>'
+      + '</div>';
+  }).join('');
+}
+async function restoreTemplate(id, name){
+  if (!confirm('Restore "'+name+'"? It\'ll show back up in your Templates list and be available for new evaluations again.')) return;
+  await sb.from('templates').update({ archived_at: null }).eq('id', id);
+  showToast('Template restored.');
+  await showTemplatesArchive();
 }
 
 // ── Template editor ──
