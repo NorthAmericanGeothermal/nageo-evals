@@ -242,6 +242,15 @@ button,input,select,textarea{font-family:inherit;}
 .tpl-snap-guide-v{position:absolute;top:0;bottom:0;width:0;border-left:1.5px dashed #22d3ee;pointer-events:none;z-index:30;}
 .tpl-snap-guide-h{position:absolute;left:0;right:0;height:0;border-top:1.5px dashed #22d3ee;pointer-events:none;z-index:30;}
 .tpl-panel-col{width:320px;min-width:280px;border-left:1px solid var(--glass-border);padding:1.5rem;overflow-y:auto;max-height:calc(100vh - 61px);position:sticky;top:61px;}
+.tpl-field-order-hint{font-weight:400;color:var(--text-dimmer);font-size:11px;}
+.tpl-field-order-list{display:flex;flex-direction:column;gap:4px;margin:8px 0 18px;}
+.tpl-field-order-row{display:flex;align-items:center;gap:7px;padding:6px 9px;border-radius:7px;border:1px solid var(--glass-border);background:rgba(255,255,255,.03);cursor:grab;font-size:12.5px;}
+.tpl-field-order-row:active{cursor:grabbing;}
+.tpl-field-order-row.active{border-color:var(--green);background:rgba(67,160,71,.12);}
+.tpl-field-order-row.dragging{opacity:.4;}
+.tpl-field-order-row.drop-target{border-color:#facc15;box-shadow:0 0 0 2px #facc15 inset;}
+.tpl-field-order-handle{opacity:.5;font-size:13px;line-height:1;}
+.tpl-field-order-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .tpl-panel-hint{font-size:13px;color:var(--text-dim);line-height:1.5;padding-top:1rem;}
 .tpl-save-status{font-size:12.5px;color:var(--text-dimmer);display:flex;align-items:center;gap:6px;}
 
@@ -522,6 +531,16 @@ function tplById(id){ return templates.find(function(t){ return t.id === id; });
 // evaluation. These two helpers are just view filters on top of that.
 function activeTemplates(){ return templates.filter(function(t){ return !t.archived_at; }); }
 function archivedTemplates(){ return templates.filter(function(t){ return !!t.archived_at; }); }
+// Finds the field on a template tagged with a given semantic role (name /
+// address / projectId / date) — set per-template in the Template Editor's
+// "Use for (HCP import & auto-fill)" dropdown. Letting each template say
+// which of ITS OWN fields means "the customer name" etc. is what makes HCP
+// search and the auto-filled date work no matter what a template's fields
+// happen to be labeled or keyed — two templates can call the same role
+// "Prepared For" and "Customer Name" and both still get filled in.
+function fieldWithRole(tpl, role){
+  return ((tpl && tpl.fields) || []).find(function(f){ return f.role === role; });
+}
 async function loadTemplates(){
   var r = await sb.from('templates').select('*').order('name');
   if (r.error) { console.warn('[templates] load failed', r.error); templates = []; showToast('Could not load templates: ' + r.error.message); return; }
@@ -730,7 +749,19 @@ async function createNewEval(){
   if (!templateId) { showToast('Create a template first, on the Templates tab.'); return; }
   var btn = document.getElementById('newEvalGoBtn');
   btn.disabled = true; btn.textContent = 'Creating…';
-  var fields = { customerName: name, projectId: idNumber, customerAddress: newEvalHcpAddress, date: new Date().toISOString().slice(0,10) };
+  // Drop each piece of info into whichever field THIS template has tagged
+  // with that role — not a fixed key name, since different templates label
+  // and key these fields differently (see fieldWithRole above).
+  var tpl = tplById(templateId);
+  var fields = {};
+  var nameField = fieldWithRole(tpl, 'name');
+  var addressField = fieldWithRole(tpl, 'address');
+  var idField = fieldWithRole(tpl, 'projectId');
+  var dateField = fieldWithRole(tpl, 'date');
+  if (nameField) fields[nameField.key] = name;
+  if (addressField && newEvalHcpAddress) fields[addressField.key] = newEvalHcpAddress;
+  if (idField && idNumber) fields[idField.key] = idNumber;
+  if (dateField) fields[dateField.key] = new Date().toISOString().slice(0,10);
   var r = await sb.from('evaluations').insert({
     template_id: templateId, customer_name: name, customer_number: idNumber,
     fields: fields, created_by: currentUser.name
@@ -809,13 +840,16 @@ function onHcpEditorSearch(value){
 function pickHcpEditorMatch(idx){
   var c = hcpEditorMatches[idx];
   if (!c) return;
-  currentFields.customerName = c.name || currentFields.customerName;
-  currentFields.customerAddress = c.address || currentFields.customerAddress;
-  if (c.hcpId) currentFields.projectId = c.hcpId;
+  var nameField = fieldWithRole(editingTemplate, 'name');
+  var addressField = fieldWithRole(editingTemplate, 'address');
+  var idField = fieldWithRole(editingTemplate, 'projectId');
+  if (nameField && c.name) currentFields[nameField.key] = c.name;
+  if (addressField && c.address) currentFields[addressField.key] = c.address;
+  if (idField && c.hcpId) currentFields[idField.key] = c.hcpId;
   dirty = true;
   renderForm();
   renderPreview();
-  document.getElementById('editorCustName').textContent = currentFields.customerName || 'Untitled';
+  document.getElementById('editorCustName').textContent = (nameField && currentFields[nameField.key]) || 'Untitled';
   setSaveStatus('pending');
   closeHcpEditorSearch();
   showToast('Filled in from HCP — review and adjust as needed.');
@@ -935,7 +969,7 @@ function onFieldInput(key, value){
   document.querySelectorAll('.field-overlay[data-key="'+key+'"]').forEach(function(overlay){
     overlay.textContent = formatFieldValue(f, value);
   });
-  if (key === 'customerName') document.getElementById('editorCustName').textContent = value || 'Untitled';
+  if (f.role === 'name') document.getElementById('editorCustName').textContent = value || 'Untitled';
   setSaveStatus('pending');
 }
 
@@ -956,8 +990,10 @@ async function saveNow(manual){
   if (!editingEval) return;
   if (!dirty && !manual) return;
   setSaveStatus('saving');
-  var name = currentFields.customerName || editingEval.customer_name;
-  var idNumber = currentFields.projectId != null ? currentFields.projectId : editingEval.customer_number;
+  var nameField = fieldWithRole(editingTemplate, 'name');
+  var idField = fieldWithRole(editingTemplate, 'projectId');
+  var name = (nameField && currentFields[nameField.key]) || editingEval.customer_name;
+  var idNumber = (idField && currentFields[idField.key] != null) ? currentFields[idField.key] : editingEval.customer_number;
   var r = await sb.from('evaluations').update({
     fields: currentFields, customer_name: name, customer_number: idNumber, updated_at: new Date().toISOString()
   }).eq('id', editingEval.id);
@@ -995,7 +1031,9 @@ async function exportPDF(){
       if (i > 0) pdf.addPage();
       pdf.addImage(imgData, 'JPEG', 0, 0, 8.5, 11);
     }
-    var fname = (currentFields.customerName || editingEval.customer_name || 'evaluation').replace(/[^a-z0-9]+/gi,'-') + '-proposal.pdf';
+    var nameFieldForExport = fieldWithRole(editingTemplate, 'name');
+    var nameForExport = (nameFieldForExport && currentFields[nameFieldForExport.key]) || editingEval.customer_name || 'evaluation';
+    var fname = nameForExport.replace(/[^a-z0-9]+/gi,'-') + '-proposal.pdf';
     pdf.save(fname);
     showToast('PDF downloaded.');
   } catch (e) {
@@ -1306,6 +1344,87 @@ function fieldsOnActivePage(){
   return (editingTpl.fields||[]).filter(function(f){ return f.page === activePageIdx; });
 }
 function fieldByKey(key){ return (editingTpl.fields||[]).find(function(f){ return f.key === key; }); }
+
+// ── Reorder fields on the active page by dragging — this is what the
+// evaluation form's field order (and in-group order within it) actually
+// follows, so a field added later than its column-mates (or an AI
+// suggestion dropped in afterward) can be dragged back into place instead
+// of staying stuck at the end of the list. Only reorders WITHIN this page;
+// every other page's fields keep their exact relative order. ──
+var fieldOrderDragKey = null;
+function buildFieldOrderListHtml(){
+  var onPage = fieldsOnActivePage();
+  if (!onPage.length) return '';
+  var rows = onPage.map(function(f){
+    var sel = f.key === selectedFieldKey && !badgeSelected;
+    return '<div class="tpl-field-order-row'+(sel?' active':'')+'" draggable="true" '
+      + 'ondragstart="onFieldOrderDragStart(event,\''+esc(f.key)+'\')" ondragend="onFieldOrderDragEnd(event)" '
+      + 'ondragover="onFieldOrderDragOver(event,\''+esc(f.key)+'\')" ondragleave="onFieldOrderDragLeave(event)" '
+      + 'ondrop="onFieldOrderDrop(event,\''+esc(f.key)+'\')" '
+      + 'onclick="selectFieldFromList(\''+esc(f.key)+'\')">'
+      + '<span class="tpl-field-order-handle">⠿</span>'
+      + '<span class="tpl-field-order-label">'+(f.type==='cover'?'⬜ ':'')+esc(f.label||f.key)+'</span>'
+      + '</div>';
+  }).join('');
+  return '<div class="form-group-title">Fields on this page <span class="tpl-field-order-hint">— drag to reorder</span></div>'
+    + '<div class="tpl-field-order-list">' + rows + '</div>';
+}
+function selectFieldFromList(key){
+  badgeSelected = false; selectedFieldKey = key;
+  renderTplCanvas(); renderTplFieldPanel();
+}
+function onFieldOrderDragStart(e, key){
+  fieldOrderDragKey = key;
+  e.dataTransfer.effectAllowed = 'move';
+  e.dataTransfer.setData('text/plain', key); // Firefox requires data to be set to allow the drag
+  e.currentTarget.classList.add('dragging');
+}
+function onFieldOrderDragEnd(e){
+  e.currentTarget.classList.remove('dragging');
+  document.querySelectorAll('.tpl-field-order-row.drop-target').forEach(function(el){ el.classList.remove('drop-target'); });
+  fieldOrderDragKey = null;
+}
+function onFieldOrderDragOver(e, key){
+  if (!fieldOrderDragKey || fieldOrderDragKey === key) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'move';
+  e.currentTarget.classList.add('drop-target');
+}
+function onFieldOrderDragLeave(e){
+  e.currentTarget.classList.remove('drop-target');
+}
+function onFieldOrderDrop(e, key){
+  e.preventDefault();
+  e.currentTarget.classList.remove('drop-target');
+  var fromKey = fieldOrderDragKey; fieldOrderDragKey = null;
+  moveFieldOnPage(fromKey, key);
+}
+// Reorders just the subsequence of fields on the active page, then splices
+// that reordered subsequence back into editingTpl.fields at the spot where
+// this page's fields first appeared — every other page's fields are left
+// in their exact original positions.
+function moveFieldOnPage(fromKey, toKey){
+  if (!fromKey || !toKey || fromKey === toKey) return;
+  var onPage = fieldsOnActivePage();
+  var fromIdx = onPage.findIndex(function(f){ return f.key === fromKey; });
+  var toIdx = onPage.findIndex(function(f){ return f.key === toKey; });
+  if (fromIdx === -1 || toIdx === -1) return;
+  var moved = onPage.splice(fromIdx, 1)[0];
+  onPage.splice(toIdx, 0, moved);
+  var result = [];
+  var inserted = false;
+  editingTpl.fields.forEach(function(f){
+    if (f.page === activePageIdx) {
+      if (!inserted) { result = result.concat(onPage); inserted = true; }
+    } else {
+      result.push(f);
+    }
+  });
+  if (!inserted) result = result.concat(onPage);
+  editingTpl.fields = result;
+  tplDirty = true; setTplSaveStatus('pending');
+  renderTplFieldPanel();
+}
 
 function formatBadgeText(format, n){
   return (format || 'PAGE {n}').replace('{n}', String(n));
@@ -1661,6 +1780,7 @@ function duplicateSelectedField(){
   var copy = JSON.parse(JSON.stringify(f));
   copy.key = uniqueKey(slugify(copy.label || copy.key) + 'Copy');
   copy.aiSuggested = false;
+  copy.role = ''; // a role (Customer Name, Date, etc.) only ever belongs to one field
   copy.y = round2(Math.min(100 - copy.h, f.y + f.h)); // directly below, touching — no gap, no drag needed for a stacked column
   editingTpl.fields.push(copy);
   selectedFieldKey = copy.key;
@@ -1703,15 +1823,17 @@ function numFld(label,key,val){
 }
 function renderTplFieldPanel(){
   var el = document.getElementById('tplFieldPanel');
+  var orderListHtml = buildFieldOrderListHtml();
   if (badgeSelected && editingTpl.page_num_badge) {
-    el.innerHTML = buildBadgePanelHtml(editingTpl.page_num_badge);
+    el.innerHTML = orderListHtml + buildBadgePanelHtml(editingTpl.page_num_badge);
     return;
   }
   var f = selectedFieldKey ? fieldByKey(selectedFieldKey) : null;
-  if (!f) { el.innerHTML = '<div class="tpl-panel-hint">Click and drag on the page to add a field. Click an existing box to edit its label, type, and styling.</div>'; return; }
+  if (!f) { el.innerHTML = orderListHtml + '<div class="tpl-panel-hint">Click and drag on the page to add a field. Click an existing box to edit its label, type, and styling.</div>'; return; }
   var isCover = f.type === 'cover';
   el.innerHTML =
-    '<div class="form-group-title">Field settings</div>'
+    orderListHtml
+    + '<div class="form-group-title">Field settings</div>'
     + fld('Label (shown on the form)','text','label',f.label)
     + '<div class="field-row"><label class="field-label">Key (used internally — avoid changing after evaluations exist)</label><input class="field-input" type="text" value="'+esc(f.key)+'" onblur="updFieldKeyBlur(this.value)"></div>'
     + '<div class="field-row"><label class="field-label">Type</label><select class="field-input" onchange="updFieldAndRefresh(\'type\',this.value)">'
@@ -1720,6 +1842,11 @@ function renderTplFieldPanel(){
     + (isCover ? '<div class="tpl-panel-hint" style="padding-top:0;">Just paints over whatever\'s behind it — no text, and it won\'t show up on the evaluation form since there\'s nothing to type in.</div>' : '')
     + (isCover ? '' : fld('Group (section header on the form)','text','group',f.group))
     + (isCover ? '' : fld('Placeholder (hint text)','text','placeholder',f.placeholder||''))
+    + (isCover ? '' : '<div class="field-row"><label class="field-label">Use for (HCP search &amp; auto-fill)</label><select class="field-input" onchange="updFieldAndRefresh(\'role\',this.value)">'
+      + [['','— not linked —'],['name','Customer Name'],['address','Customer Address'],['projectId','Project / Customer ID'],['date',"Today's Date"]].map(function(opt){
+          return '<option value="'+opt[0]+'"'+((f.role||'')===opt[0]?' selected':'')+'>'+opt[1]+'</option>';
+        }).join('')
+      + '</select></div>')
     + '<div class="field-row" style="display:flex;gap:8px;">' + numFld('X %','x',f.x) + numFld('Y %','y',f.y) + '</div>'
     + '<div class="field-row" style="display:flex;gap:8px;">' + numFld('W %','w',f.w) + numFld('H %','h',f.h) + '</div>'
     + (isCover ? '' :
@@ -1794,6 +1921,12 @@ function updFieldAndRefresh(key, value){
   var f = fieldByKey(selectedFieldKey);
   if (!f) return;
   f.aiSuggested = false;
+  if (key === 'role' && value) {
+    // Only one field per template can hold a given role, or HCP import and
+    // the auto-filled date wouldn't know which one to fill — reassigning it
+    // here clears it off whichever other field had it.
+    (editingTpl.fields||[]).forEach(function(x){ if (x !== f && x.role === value) x.role = ''; });
+  }
   f[key] = value;
   if (key === 'type' && value === 'cover') {
     f.cover = true;
