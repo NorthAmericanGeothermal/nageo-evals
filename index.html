@@ -538,6 +538,22 @@ function archivedTemplates(){ return templates.filter(function(t){ return !!t.ar
 // search and the auto-filled date work no matter what a template's fields
 // happen to be labeled or keyed — two templates can call the same role
 // "Prepared For" and "Customer Name" and both still get filled in.
+// Everything a field can be tagged to receive. The first five also fill from the HCP search; the rest are
+// filled by the Selling Tool's "Send to Evaluation" button (names must match the Selling Tool's list).
+var FIELD_ROLES = [
+  ['','— not linked —'],
+  ['name','Customer Name'],['address','Customer Address'],['projectId','Project / Customer ID'],['date',"Today's Date"],
+  ['phone','Customer Phone'],['email','Customer Email'],
+  ['system','Selling Tool: equipment (model and size)'],['tons','Selling Tool: total tons'],
+  ['total','Selling Tool: estimate total'],['deposit','Selling Tool: NAGeo deposit'],
+  ['monthly','Selling Tool: lease monthly payment'],
+  ['paid60','Selling Tool: lease paid by month 60 (incl. deposit)'],['buyout60','Selling Tool: buyout at month 60'],['total60','Selling Tool: total paid with buyout at month 60'],
+  ['paid132','Selling Tool: lease paid by month 132 (incl. deposit)'],['buyout132','Selling Tool: buyout at month 132'],['total132','Selling Tool: total paid with buyout at month 132'],
+  ['currentName','Selling Tool: current system name'],['currentCost','Selling Tool: current system yearly cost'],
+  ['geoCost','Selling Tool: geothermal yearly cost'],['savings','Selling Tool: yearly savings'],['savings20','Selling Tool: 20-year savings'],
+  ['leaseSavings','Selling Tool: total savings vs paying cash (system value minus total with buyout at month 60)'],
+  ['grecs','Selling Tool: GRECs per year (GREC score)'],['grecPrice','Selling Tool: price per GREC'],['grecValue','Selling Tool: GREC value per year']
+];
 function fieldWithRole(tpl, role){
   return ((tpl && tpl.fields) || []).find(function(f){ return f.role === role; });
 }
@@ -578,6 +594,9 @@ async function showApp(){
   document.getElementById('topbarName').textContent = currentUser.name;
   await loadTemplates();
   showDashboard();
+  // Opened from the Selling Tool's "Send to Evaluation" link: ?open=<evaluation id> goes straight to that evaluation.
+  var openId = new URLSearchParams(location.search).get('open');
+  if (openId) { history.replaceState(null, '', location.pathname); openEditor(openId); }
 }
 
 // ── Nav ──
@@ -1843,7 +1862,7 @@ function renderTplFieldPanel(){
     + (isCover ? '' : fld('Group (section header on the form)','text','group',f.group))
     + (isCover ? '' : fld('Placeholder (hint text)','text','placeholder',f.placeholder||''))
     + (isCover ? '' : '<div class="field-row"><label class="field-label">Use for (HCP search &amp; auto-fill)</label><select class="field-input" onchange="updFieldAndRefresh(\'role\',this.value)">'
-      + [['','— not linked —'],['name','Customer Name'],['address','Customer Address'],['projectId','Project / Customer ID'],['date',"Today's Date"]].map(function(opt){
+      + FIELD_ROLES.map(function(opt){
           return '<option value="'+opt[0]+'"'+((f.role||'')===opt[0]?' selected':'')+'>'+opt[1]+'</option>';
         }).join('')
       + '</select></div>')
