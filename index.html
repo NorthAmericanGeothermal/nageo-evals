@@ -920,7 +920,7 @@ function buildPageHtml(i, src, fieldsByPage){
     var fontCqw = (f.fontPx/1103*100).toFixed(3);
     html += '<div class="field-overlay" data-key="'+f.key+'" style="left:'+f.x+'%;top:'+f.y+'%;width:'+f.w+'%;height:'+f.h+'%;'
       + 'align-items:center;justify-content:'+justify+';text-align:'+textAlign+';'
-      + 'font-size:'+fontCqw+'cqw;color:'+f.color+';font-weight:'+f.weight+';">'
+      + 'font-size:'+fontCqw+'cqw;color:'+f.color+';font-weight:'+f.weight+';'+(f.fontFamily?('font-family:'+f.fontFamily+';'):'')+'">'
       + esc(formatFieldValue(f, raw))
       + '</div>';
   });
@@ -1895,13 +1895,13 @@ function renderTplFieldPanel(){
     orderListHtml
     + '<div class="form-group-title">Field settings</div>'
     + '<div class="field-row"><label class="field-label">'+esc(isLabelType ? 'Text (always shown here on the page)' : 'Label (shown on the form)')+'</label>'
-      + '<input class="field-input" type="text" value="'+esc(f.label)+'" oninput="updFieldLive(\'label\',this.value)" onblur="onLabelBlur()"></div>'
-    + '<div class="field-row"><label class="field-label">Key (used internally — avoid changing after evaluations exist)</label><input class="field-input" type="text" value="'+esc(f.key)+'" onblur="updFieldKeyBlur(this.value)"></div>'
+      + '<input class="field-input" type="text" value="'+esc(f.label)+'" oninput="updFieldLive(\'label\',this.value); previewKeyFromLabel(this.value);" onblur="onLabelBlur()"></div>'
+    + '<div class="field-row"><label class="field-label">Key (used internally — avoid changing after evaluations exist)</label><input class="field-input" id="tplFieldKeyInput" type="text" value="'+esc(f.key)+'" onblur="updFieldKeyBlur(this.value)"></div>'
     + '<div class="field-row"><label class="field-label">Type</label><select class="field-input" onchange="updFieldAndRefresh(\'type\',this.value)">'
       + ['text','currency','number','date','cover','label'].map(function(t){ return '<option value="'+t+'"'+(f.type===t?' selected':'')+'>'+(t==='cover'?'Cover only (no text)':t==='label'?'Label (fixed text, same on every evaluation)':t)+'</option>'; }).join('')
       + '</select></div>'
     + (isCover ? '<div class="tpl-panel-hint" style="padding-top:0;">Just paints over whatever\'s behind it — no text, and it won\'t show up on the evaluation form since there\'s nothing to type in.</div>' : '')
-    + (isLabelType ? '<div class="tpl-panel-hint" style="padding-top:0;">Always shows the text above, exactly the same on every evaluation — nothing to type in on the form. Turn on "Cover baked-in text first" below and match its color to paint cleanly over the original wording (e.g. relabeling "Equipment Platform" to "Manufacturer") without touching the page image itself.</div>' : '')
+    + (isLabelType ? '<div class="tpl-panel-hint" style="padding-top:0;">Always shows the text above, exactly the same on every evaluation — nothing to type in on the form. Click "Auto-match from page image" below to pull the cover color, text color, and a starting size straight from what\'s already printed there (e.g. relabeling "Equipment Platform" to "Manufacturer"), instead of hand-matching each one.</div>' : '')
     + (noFormValue ? '' : fld('Group (section header on the form)','text','group',f.group))
     + (noFormValue ? '' : fld('Placeholder (hint text)','text','placeholder',f.placeholder||''))
     + (noFormValue ? '' : '<div class="field-row"><label class="field-label">Use for (HCP search &amp; auto-fill)</label><select class="field-input" onchange="updFieldAndRefresh(\'role\',this.value)">'
@@ -1922,10 +1922,16 @@ function renderTplFieldPanel(){
       + '<div class="field-row"><label class="field-label">Align</label><select class="field-input" onchange="updFieldAndRefresh(\'align\',this.value)">'
       + ['left','center','right'].map(function(a){ return '<option value="'+a+'"'+(f.align===a?' selected':'')+'>'+a+'</option>'; }).join('')
       + '</select></div>'
+      + '<div class="field-row"><label class="field-label">Font family</label><select class="field-input" onchange="updFieldAndRefresh(\'fontFamily\',this.value)">'
+      + [['','Sans (default — matches most of the template)'],["Georgia, 'Times New Roman', serif",'Serif (Georgia)'],["'Times New Roman', Times, serif",'Serif (Times)']].map(function(opt){
+          return '<option value="'+esc(opt[0])+'"'+((f.fontFamily||'')===opt[0]?' selected':'')+'>'+opt[1]+'</option>';
+        }).join('')
+      + '</select></div>'
       + '<div class="field-row"><label class="field-label"><input type="checkbox" '+(f.cover?'checked':'')+' onchange="updFieldAndRefresh(\'cover\',this.checked)" style="margin-right:6px;"> Cover baked-in text first</label></div>'
       + (f.cover ? '<div class="field-row"><label class="field-label">Cover color</label><input class="field-input" type="color" value="'+(f.coverColor||'#ffffff')+'" oninput="updFieldLive(\'coverColor\',this.value)"></div>' : '')
+      + buildAutoMatchHtml(f)
     )
-    + (isCover ? '<div class="field-row"><label class="field-label">Box color</label><input class="field-input" type="color" value="'+(f.coverColor||'#ffffff')+'" oninput="updFieldLive(\'coverColor\',this.value)"></div>' : '')
+    + (isCover ? '<div class="field-row"><label class="field-label">Box color</label><input class="field-input" type="color" value="'+(f.coverColor||'#ffffff')+'" oninput="updFieldLive(\'coverColor\',this.value)"></div>' + buildAutoMatchHtml(f) : '')
     + buildMatchStyleHtml(f)
     + '<button class="btn btn-sm" style="width:100%;margin-top:14px;" onclick="duplicateSelectedField()">📋 Duplicate field (same size &amp; style)</button>'
     + '<button class="btn btn-sm" style="width:100%;color:#fca5a5;margin-top:8px;" onclick="deleteSelectedField()">Delete field</button>';
@@ -1941,6 +1947,137 @@ function buildMatchStyleHtml(f){
     + others.map(function(o){ return '<option value="'+esc(o.key)+'">'+esc(o.label||o.key)+'</option>'; }).join('')
     + '</select></div>'
     + '<button class="btn btn-sm" style="width:100%;" onclick="applyMatchStyle()">📐 Copy size &amp; style</button>';
+}
+// One-click button that reads the page image under the selected field and
+// sets its colors (and a starting size) FROM those pixels, instead of
+// hunting for a match by eye with the color-picker's eyedropper one swatch
+// at a time. See autoMatchFieldFromImage() below for how it reads them.
+function buildAutoMatchHtml(f){
+  var isCoverType = f.type === 'cover';
+  var caption = isCoverType
+    ? 'Samples the page image right under this box and sets the box color to match it.'
+    : 'Samples the page image right under this box: sets the text color and a starting size from whatever\'s already printed there, plus the cover color too if "Cover baked-in text first" is on.';
+  return '<div class="field-row" style="margin-top:10px;border-top:1px solid var(--glass-border);padding-top:14px;">'
+    + '<button class="btn btn-sm" style="width:100%;" onclick="autoMatchFieldFromImage()">🎯 Auto-match from page image</button>'
+    + '<div class="tpl-panel-hint" style="padding-top:6px;">'+caption+'</div>'
+    + '</div>';
+}
+// Reads the actual pixels of the page image under the selected field's box
+// (the same <img>, with the crossorigin="anonymous" it already loads with,
+// drawn into an offscreen canvas) and uses them to set sensible starting
+// values: the most common color in the box (the background) and, if there's
+// a cluster of noticeably different pixels (the original baked-in text's
+// ink), that color too — plus a font size scaled from the box height. A
+// one-click STARTING point, not a final answer — every value it sets is
+// still a normal field you can nudge afterward. Never touches the page
+// image itself, only this field's own color/size settings.
+function autoMatchFieldFromImage(){
+  var f = fieldByKey(selectedFieldKey);
+  if (!f) return;
+  var img = document.querySelector('#tplCanvas .page-bg');
+  if (!img || !img.complete || !img.naturalWidth) {
+    showToast('The page image is still loading — try again in a second.');
+    return;
+  }
+  var canvas = document.createElement('canvas');
+  canvas.width = img.naturalWidth;
+  canvas.height = img.naturalHeight;
+  var ctx = canvas.getContext('2d');
+  ctx.drawImage(img, 0, 0);
+
+  var px = Math.max(0, Math.round(f.x/100*img.naturalWidth));
+  var py = Math.max(0, Math.round(f.y/100*img.naturalHeight));
+  var pw = Math.max(1, Math.min(img.naturalWidth-px, Math.round(f.w/100*img.naturalWidth)));
+  var ph = Math.max(1, Math.min(img.naturalHeight-py, Math.round(f.h/100*img.naturalHeight)));
+
+  var data;
+  try {
+    data = ctx.getImageData(px, py, pw, ph).data;
+  } catch(err) {
+    showToast('This page image won\'t let a script read its pixels here — set colors by hand below instead.');
+    return;
+  }
+
+  function avgHex(sum, n){
+    if (!n) return null;
+    function h(v){ var s = Math.round(v).toString(16); return s.length===1 ? '0'+s : s; }
+    return '#'+h(sum[0]/n)+h(sum[1]/n)+h(sum[2]/n);
+  }
+  function idx(x,y){ return (y*pw+x)*4; }
+
+  // Background: average a thin frame around the box's own edge, not
+  // "whichever color covers the most pixels" — a hand-drawn box almost
+  // always has a little padding before the baked-in text starts, so the
+  // very edge is reliably background even on a box where text fills most
+  // of the middle (a bare "biggest bucket wins" guess gets that case
+  // backwards).
+  var margin = Math.max(1, Math.round(Math.min(pw,ph) * 0.12));
+  var bgSum=[0,0,0], bgN=0;
+  for (var by = 0; by < ph; by++) {
+    for (var bx = 0; bx < pw; bx++) {
+      if (bx >= margin && bx < pw-margin && by >= margin && by < ph-margin) continue; // interior — skip
+      var bi = idx(bx,by);
+      if (data[bi+3] < 200) continue;
+      bgSum[0]+=data[bi]; bgSum[1]+=data[bi+1]; bgSum[2]+=data[bi+2]; bgN++;
+    }
+  }
+  var bgRgb = bgN ? [bgSum[0]/bgN, bgSum[1]/bgN, bgSum[2]/bgN] : null;
+
+  // Ink: pixels (sampled, for speed on big boxes) that differ clearly from
+  // that background average — the actual baked-in letterforms, wherever in
+  // the box they sit. Thin text is mostly anti-aliased EDGE pixels (a soft
+  // blend toward the background) with only a thin core of solid ink, so a
+  // flat "anything that differs" average would be washed out toward the
+  // background — this takes a first pass to find how much contrast is even
+  // present (maxD), then only averages the most extreme tier of that
+  // (relative to this box's own contrast, not a fixed number), which is
+  // reliably the solid core rather than the softened edges around it.
+  var sampled=0, maxD=0;
+  var candidates = [];
+  var stride = Math.max(1, Math.floor((pw*ph)/6000));
+  var n = 0;
+  for (var sy = 0; sy < ph; sy++) {
+    for (var sx = 0; sx < pw; sx++) {
+      n++;
+      if (n % stride !== 0) continue;
+      var si = idx(sx,sy);
+      if (data[si+3] < 200) continue;
+      sampled++;
+      if (!bgRgb) continue;
+      var d = Math.sqrt(Math.pow(data[si]-bgRgb[0],2)+Math.pow(data[si+1]-bgRgb[1],2)+Math.pow(data[si+2]-bgRgb[2],2));
+      if (d > 60) { candidates.push([data[si],data[si+1],data[si+2],d]); if (d > maxD) maxD = d; }
+    }
+  }
+  var inkSum=[0,0,0], inkN=0;
+  var inkThreshold = Math.max(60, maxD * 0.55);
+  candidates.forEach(function(c){
+    if (c[3] >= inkThreshold) { inkSum[0]+=c[0]; inkSum[1]+=c[1]; inkSum[2]+=c[2]; inkN++; }
+  });
+
+  if (!bgN) { showToast('Nothing to sample there — move the box onto the page first.'); return; }
+
+  var bgHex = avgHex(bgSum, bgN);
+  var inkHex = avgHex(inkSum, inkN);
+  var isCoverType = f.type === 'cover';
+  var changed = [];
+
+  if (bgHex && (f.cover || isCoverType)) { f.coverColor = bgHex; changed.push('cover color'); }
+  if (inkHex && !isCoverType && inkN > Math.max(6, sampled*0.015)) { f.color = inkHex; changed.push('text color'); }
+
+  if (!isCoverType) {
+    // fontPx is defined at the fixed 1103px-wide reference every other
+    // field's size is measured against (see the "1103" note near
+    // buildPageHtml) — so a box-height measurement taken from this image's
+    // own native resolution has to be rescaled to that same reference
+    // before it means the same thing as the Font px field.
+    var refScale = 1103 / img.naturalWidth;
+    f.fontPx = Math.max(10, Math.min(60, Math.round(ph * refScale * 0.6)));
+    changed.push('starting size');
+  }
+
+  tplDirty = true; setTplSaveStatus('pending');
+  renderTplCanvas(); renderTplFieldPanel();
+  showToast(changed.length ? ('Matched '+changed.join(', ')+' from the page.') : 'Couldn\'t find a confident match there — set colors by hand below.');
 }
 // Typing/dragging a text, number, or color input — updates the data model
 // and, where it's actually visible on the canvas (position/size, the label
@@ -1976,23 +2113,41 @@ function updFieldKeyBlur(value){
   tplDirty = true; setTplSaveStatus('pending');
   renderTplCanvas(); renderTplFieldPanel();
 }
-// Keeps a hand-placed (or AI-suggested, or duplicated) field's key in sync
-// with its label as you rename it — the same camelCase-from-label format
-// an AI-suggested field already gets, so the Selling Tool integration's key
-// convention doesn't have to be retyped by hand every time. Only applies to
-// fields created with keyAuto:true (new ones, going forward); existing
-// fields — including every role-tagged one your Selling Tool and HCP import
-// already depend on — are left alone unless you explicitly opt in. Editing
-// the Key field directly turns this off for that field (see updFieldKeyBlur).
+// Keeps a field's key in sync with its label as you rename it — the same
+// camelCase-from-label format an AI-suggested field already gets, so the
+// Selling Tool integration's key convention doesn't have to be retyped by
+// hand every time. Runs for every field EXCEPT one whose key you've set by
+// hand (f.keyAuto === false — see updFieldKeyBlur): that's the one explicit
+// opt-out, for a key you deliberately want to keep even if it no longer
+// matches the label (e.g. kept for backward compatibility after a rename).
+// Every other field — including an old one made before this convention
+// existed, whose key has never matched its label's slug — gets corrected
+// too, since a stale, mismatched key here is never what you want: it's
+// exactly what makes the Selling Tool or HCP import silently miss that
+// field. A role-tagged field (name/address/projectId/date) is unaffected
+// either way, since those are matched by role, not by key.
 function onLabelBlur(){
   var f = fieldByKey(selectedFieldKey);
-  if (!f || f.keyAuto !== true) return;
+  if (!f || f.keyAuto === false) return;
   var newKey = slugify(f.label) || f.key;
   if (newKey === f.key) return;
   if ((editingTpl.fields||[]).some(function(x){ return x!==f && x.key===newKey; })) return; // leave it rather than surprise-rename into a numbered key
   f.key = newKey; selectedFieldKey = newKey;
   tplDirty = true; setTplSaveStatus('pending');
   renderTplCanvas(); renderTplFieldPanel();
+}
+// Shows what the Key box WOULD become if you left the Label field right
+// now, as you type — a preview only, not a commit. The actual rename (with
+// its de-dupe check against every other field's key) still only happens on
+// blur, in onLabelBlur() above; re-running that full check and re-rendering
+// the panel on every keystroke is exactly what would kick focus out of the
+// Label input after one character (see updFieldLive's own note on this).
+function previewKeyFromLabel(value){
+  var f = fieldByKey(selectedFieldKey);
+  if (!f || f.keyAuto === false) return;
+  var keyInput = document.getElementById('tplFieldKeyInput');
+  if (!keyInput) return;
+  keyInput.value = slugify(value) || f.key;
 }
 // For discrete, one-shot pickers (dropdowns, checkboxes) — safe to fully
 // refresh since picking an option doesn't need continued typing focus the
