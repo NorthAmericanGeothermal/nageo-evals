@@ -630,6 +630,7 @@ async function showDashboard(){
   document.getElementById('dashboardView').style.display='block';
   setActiveNav('evals');
   stopAutosave();
+  await leaveTemplateEditorIfDirty();
   await loadEvaluations();
   renderDashboard();
 }
@@ -880,7 +881,7 @@ function renderForm(){
   var groups = [];
   var byGroup = {};
   editingTemplate.fields.forEach(function(f){
-    if (f.type === 'cover') return; // decoration only — no value to type in, never shown on the form
+    if (f.type === 'cover' || f.type === 'label') return; // decoration only — no value to type in, never shown on the form
     if (!byGroup[f.group]) { byGroup[f.group] = []; groups.push(f.group); }
     byGroup[f.group].push(f);
   });
@@ -905,7 +906,11 @@ function renderForm(){
 function buildPageHtml(i, src, fieldsByPage){
   var html = '<img class="page-bg" src="'+esc(src)+'" crossorigin="anonymous" alt="Page '+(i+1)+'"><div class="page-num">Page '+(i+1)+'</div>';
   (fieldsByPage[i]||[]).forEach(function(f){
-    var raw = currentFields[f.key];
+    // A "label" field's text is a fixed, template-level constant (its own
+    // label, not a per-evaluation value) — the same on every evaluation,
+    // for relabeling baked-in wording (e.g. "Equipment Platform" ->
+    // "Manufacturer") without having to touch the page image itself.
+    var raw = f.type === 'label' ? f.label : currentFields[f.key];
     if (f.cover) {
       html += '<div class="field-cover" style="left:'+f.x+'%;top:'+f.y+'%;width:'+f.w+'%;height:'+f.h+'%;background:'+f.coverColor+';"></div>';
     }
@@ -1076,6 +1081,7 @@ async function showTemplatesList(){
   document.getElementById('templatesView').style.display='block';
   setActiveNav('templates');
   stopAutosave();
+  await leaveTemplateEditorIfDirty();
   await loadTemplates();
   renderTemplatesList();
 }
@@ -1130,6 +1136,7 @@ async function showTemplatesArchive(){
   document.getElementById('templatesArchiveView').style.display='block';
   setActiveNav('templates');
   stopAutosave();
+  await leaveTemplateEditorIfDirty();
   await loadTemplates();
   renderTemplatesArchiveGrid();
 }
@@ -1164,6 +1171,33 @@ var activePageIdx = 0;
 var selectedFieldKey = null;
 var badgeSelected = false;  // true while the page-number badge (not a field) is selected
 var canvasDrag = null;
+var tplAutosaveTimer = null;
+
+// ── Autosave for the Template Editor — same pattern as the evaluation
+// editor's (a fixed 30s clock, plus a save on tab-close/navigation), so
+// field edits made while quickly clicking between fields are never more
+// than a few seconds from actually being persisted — "Save now" is still
+// there for an immediate manual save, but it's no longer the ONLY thing
+// that saves your work. ──
+function startTplAutosave(){
+  stopTplAutosave();
+  tplAutosaveTimer = setInterval(function(){ if (tplDirty) saveTemplateNow(); }, 30000);
+  window.addEventListener('beforeunload', beforeUnloadTplSave);
+}
+function stopTplAutosave(){
+  if (tplAutosaveTimer) { clearInterval(tplAutosaveTimer); tplAutosaveTimer = null; }
+  window.removeEventListener('beforeunload', beforeUnloadTplSave);
+}
+function beforeUnloadTplSave(){ if (tplDirty) saveTemplateNow(); }
+// Called by every nav path that leaves the Template Editor (the topbar's
+// own Evaluations/Templates buttons are visible — and clickable — the
+// whole time you're in there, not just the editor's own "← Back") so
+// switching away never silently drops an edit the 30s autosave hasn't
+// gotten to yet.
+async function leaveTemplateEditorIfDirty(){
+  if (editingTpl && tplDirty) await saveTemplateNow();
+  stopTplAutosave();
+}
 
 function openTemplateEditor(id){
   var t = tplById(id);
@@ -1180,9 +1214,12 @@ function openTemplateEditor(id){
   renderTplCanvas();
   renderTplFieldPanel();
   setTplSaveStatus('saved');
+  startTplAutosave();
 }
-function backToTemplatesList(){
-  if (tplDirty && !confirm('You have unsaved changes to this template. Discard them?')) return;
+async function backToTemplatesList(){
+  // Save-and-leave instead of a "discard changes?" prompt — moving on
+  // quickly shouldn't risk losing the last few seconds of edits.
+  await leaveTemplateEditorIfDirty();
   document.getElementById('templateEditorView').style.display='none';
   showTemplatesList();
 }
@@ -1734,11 +1771,12 @@ function uniqueKey(base){
   return key;
 }
 function addNewField(x,y,w,h){
-  var key = uniqueKey('field');
+  var key = uniqueKey(slugify('New Field'));
   var f = {
     key:key, label:'New Field', group:'Page '+(activePageIdx+1), page:activePageIdx, type:'text',
     x:round2(x), y:round2(y), w:round2(w), h:round2(h),
-    fontPx:18, color:'#1a1a1a', weight:600, align:'left'
+    fontPx:18, color:'#1a1a1a', weight:600, align:'left',
+    keyAuto:true // key re-derives from the label on blur, same as an AI-suggested field — see onLabelBlur()
   };
   editingTpl.fields = editingTpl.fields || [];
   editingTpl.fields.push(f);
@@ -1777,7 +1815,7 @@ async function runAiCheckForBoxes(){
         key:key, label:s.label || 'New Field', group:'Page '+(activePageIdx+1), page:activePageIdx,
         type: ['text','currency','number','date'].indexOf(s.type) !== -1 ? s.type : 'text',
         x:round2(s.x), y:round2(s.y), w:round2(s.w), h:round2(s.h),
-        fontPx:18, color:'#1a1a1a', weight:600, align:'left', aiSuggested:true
+        fontPx:18, color:'#1a1a1a', weight:600, align:'left', aiSuggested:true, keyAuto:true
       });
     });
     tplDirty = true; setTplSaveStatus('pending');
@@ -1800,6 +1838,7 @@ function duplicateSelectedField(){
   copy.key = uniqueKey(slugify(copy.label || copy.key) + 'Copy');
   copy.aiSuggested = false;
   copy.role = ''; // a role (Customer Name, Date, etc.) only ever belongs to one field
+  copy.keyAuto = true; // rename the label afterward (e.g. "Line 5 Description") and the key follows
   copy.y = round2(Math.min(100 - copy.h, f.y + f.h)); // directly below, touching — no gap, no drag needed for a stacked column
   editingTpl.fields.push(copy);
   selectedFieldKey = copy.key;
@@ -1850,18 +1889,22 @@ function renderTplFieldPanel(){
   var f = selectedFieldKey ? fieldByKey(selectedFieldKey) : null;
   if (!f) { el.innerHTML = orderListHtml + '<div class="tpl-panel-hint">Click and drag on the page to add a field. Click an existing box to edit its label, type, and styling.</div>'; return; }
   var isCover = f.type === 'cover';
+  var isLabelType = f.type === 'label';
+  var noFormValue = isCover || isLabelType; // nothing a salesperson types in — never shown on the evaluation form
   el.innerHTML =
     orderListHtml
     + '<div class="form-group-title">Field settings</div>'
-    + fld('Label (shown on the form)','text','label',f.label)
+    + '<div class="field-row"><label class="field-label">'+esc(isLabelType ? 'Text (always shown here on the page)' : 'Label (shown on the form)')+'</label>'
+      + '<input class="field-input" type="text" value="'+esc(f.label)+'" oninput="updFieldLive(\'label\',this.value)" onblur="onLabelBlur()"></div>'
     + '<div class="field-row"><label class="field-label">Key (used internally — avoid changing after evaluations exist)</label><input class="field-input" type="text" value="'+esc(f.key)+'" onblur="updFieldKeyBlur(this.value)"></div>'
     + '<div class="field-row"><label class="field-label">Type</label><select class="field-input" onchange="updFieldAndRefresh(\'type\',this.value)">'
-      + ['text','currency','number','date','cover'].map(function(t){ return '<option value="'+t+'"'+(f.type===t?' selected':'')+'>'+(t==='cover'?'Cover only (no text)':t)+'</option>'; }).join('')
+      + ['text','currency','number','date','cover','label'].map(function(t){ return '<option value="'+t+'"'+(f.type===t?' selected':'')+'>'+(t==='cover'?'Cover only (no text)':t==='label'?'Label (fixed text, same on every evaluation)':t)+'</option>'; }).join('')
       + '</select></div>'
     + (isCover ? '<div class="tpl-panel-hint" style="padding-top:0;">Just paints over whatever\'s behind it — no text, and it won\'t show up on the evaluation form since there\'s nothing to type in.</div>' : '')
-    + (isCover ? '' : fld('Group (section header on the form)','text','group',f.group))
-    + (isCover ? '' : fld('Placeholder (hint text)','text','placeholder',f.placeholder||''))
-    + (isCover ? '' : '<div class="field-row"><label class="field-label">Use for (HCP search &amp; auto-fill)</label><select class="field-input" onchange="updFieldAndRefresh(\'role\',this.value)">'
+    + (isLabelType ? '<div class="tpl-panel-hint" style="padding-top:0;">Always shows the text above, exactly the same on every evaluation — nothing to type in on the form. Turn on "Cover baked-in text first" below and match its color to paint cleanly over the original wording (e.g. relabeling "Equipment Platform" to "Manufacturer") without touching the page image itself.</div>' : '')
+    + (noFormValue ? '' : fld('Group (section header on the form)','text','group',f.group))
+    + (noFormValue ? '' : fld('Placeholder (hint text)','text','placeholder',f.placeholder||''))
+    + (noFormValue ? '' : '<div class="field-row"><label class="field-label">Use for (HCP search &amp; auto-fill)</label><select class="field-input" onchange="updFieldAndRefresh(\'role\',this.value)">'
       + FIELD_ROLES.map(function(opt){
           return '<option value="'+opt[0]+'"'+((f.role||'')===opt[0]?' selected':'')+'>'+opt[1]+'</option>';
         }).join('')
@@ -1929,6 +1972,25 @@ function updFieldKeyBlur(value){
     return;
   }
   f.key = newKey; selectedFieldKey = newKey;
+  f.keyAuto = false; // you've set this key by hand now — a later label edit won't overwrite it
+  tplDirty = true; setTplSaveStatus('pending');
+  renderTplCanvas(); renderTplFieldPanel();
+}
+// Keeps a hand-placed (or AI-suggested, or duplicated) field's key in sync
+// with its label as you rename it — the same camelCase-from-label format
+// an AI-suggested field already gets, so the Selling Tool integration's key
+// convention doesn't have to be retyped by hand every time. Only applies to
+// fields created with keyAuto:true (new ones, going forward); existing
+// fields — including every role-tagged one your Selling Tool and HCP import
+// already depend on — are left alone unless you explicitly opt in. Editing
+// the Key field directly turns this off for that field (see updFieldKeyBlur).
+function onLabelBlur(){
+  var f = fieldByKey(selectedFieldKey);
+  if (!f || f.keyAuto !== true) return;
+  var newKey = slugify(f.label) || f.key;
+  if (newKey === f.key) return;
+  if ((editingTpl.fields||[]).some(function(x){ return x!==f && x.key===newKey; })) return; // leave it rather than surprise-rename into a numbered key
+  f.key = newKey; selectedFieldKey = newKey;
   tplDirty = true; setTplSaveStatus('pending');
   renderTplCanvas(); renderTplFieldPanel();
 }
@@ -1947,7 +2009,7 @@ function updFieldAndRefresh(key, value){
     (editingTpl.fields||[]).forEach(function(x){ if (x !== f && x.role === value) x.role = ''; });
   }
   f[key] = value;
-  if (key === 'type' && value === 'cover') {
+  if (key === 'type' && (value === 'cover' || value === 'label')) {
     f.cover = true;
     if (!f.coverColor) f.coverColor = '#ffffff';
   }
