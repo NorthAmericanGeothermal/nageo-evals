@@ -146,6 +146,16 @@ button,input,select,textarea{font-family:inherit;}
 .save-dot{width:7px;height:7px;border-radius:50%;background:var(--green-light);}
 .save-dot.saving{background:#facc15;animation:pulse 1s infinite;}
 @keyframes pulse{0%,100%{opacity:1;}50%{opacity:.3;}}
+.up-gate{display:none;align-items:center;gap:14px;flex-wrap:wrap;padding:11px 20px;background:rgba(250,204,21,.12);border-bottom:1px solid rgba(250,204,21,.4);font-size:13px;line-height:1.4;}
+.up-gate.open{display:flex;}
+.up-gate.done{background:rgba(67,160,71,.12);border-bottom-color:rgba(67,160,71,.35);}
+.up-gate-text{flex:1;min-width:260px;}
+.up-gate-text b{color:#facc15;}
+.up-gate.done .up-gate-text b{color:var(--green-light);}
+.up-gate label{display:flex;align-items:center;gap:8px;font-weight:700;cursor:pointer;}
+.up-gate input{width:18px;height:18px;cursor:pointer;}
+.btn.locked{opacity:.45;cursor:not-allowed;}
+.dash-row-est{font-size:11px;font-weight:700;color:#facc15;background:rgba(250,204,21,.14);padding:4px 10px;border-radius:999px;white-space:nowrap;}
 .editor-body{display:flex;min-height:calc(100vh - 61px);}
 .editor-form{width:400px;min-width:340px;max-width:400px;border-right:1px solid var(--glass-border);padding:1.5rem;overflow-y:auto;max-height:calc(100vh - 61px);position:sticky;top:61px;}
 .form-group{margin-bottom:1.8rem;}
@@ -334,6 +344,7 @@ button,input,select,textarea{font-family:inherit;}
       <button class="btn btn-sm" onclick="saveNow(true)">Save now</button>
       <button class="btn btn-accent btn-sm" id="exportBtn" onclick="exportPDF()">⬇ Export PDF</button>
     </div>
+    <div class="up-gate" id="upGate"></div>
     <div class="editor-body">
       <div class="editor-form" id="editorForm"></div>
       <div class="editor-preview" id="editorPreview"></div>
@@ -612,6 +623,10 @@ async function loadEvaluations(){
   if (r.error) { console.warn('[evals] load failed', r.error); evaluations = []; showToast('Could not load evaluations: ' + r.error.message); return; }
   evaluations = r.data || [];
 }
+// Evaluations sent from the Selling Tool carry estimated lease numbers. They can be saved any time,
+// but cannot be exported until someone ticks that the real numbers from Upstream are in.
+function fromSellingTool(e){ return !!e && ((e.fields && e.fields._fromSellingTool === true) || e.created_by === 'Selling Tool'); }
+function upstreamLocked(e){ return fromSellingTool(e) && !(e.fields && e.fields._upstreamConfirmed === true); }
 function initials(name){ return (name||'').split(' ').map(function(w){return w[0]||'';}).join('').toUpperCase().slice(0,2) || '?'; }
 function timeAgo(ts){
   if (!ts) return '';
@@ -651,6 +666,7 @@ function renderDashboard(){
       + '<div class="dash-row-icon">'+initials(e.customer_name)+'</div>'
       + '<div class="dash-row-main"><div class="dash-row-name">'+esc(e.customer_name||'Untitled')+'</div>'
       + '<div class="dash-row-meta">'+(e.customer_number ? 'ID# '+esc(e.customer_number) : 'No ID number on file')+' · updated '+timeAgo(e.updated_at)+'</div></div>'
+      + (upstreamLocked(e) ? '<div class="dash-row-est" title="Lease numbers are estimates until the Upstream box is ticked">Estimates, awaiting Upstream</div>' : '')
       + '<div class="dash-row-tmpl">'+esc(tmpl ? tmpl.name : 'Unknown template')+'</div>'
       + '<button class="dash-row-del" onclick="event.stopPropagation();openDeleteEvalModal(\''+e.id+'\',\''+esc(e.customer_name||'this evaluation').replace(/'/g,"\\'")+'\')" title="Delete">✕</button>'
       + '</div>';
@@ -819,8 +835,28 @@ async function openEditor(id){
 
   renderForm();
   renderPreview();
+  renderUpstreamGate();
   setSaveStatus('saved');
   startAutosave();
+}
+function gateLocked(){ return fromSellingTool({ fields: currentFields, created_by: editingEval && editingEval.created_by }) && currentFields._upstreamConfirmed !== true; }
+function renderUpstreamGate(){
+  var box = document.getElementById('upGate'), btn = document.getElementById('exportBtn');
+  if (!box || !editingEval) return;
+  var from = fromSellingTool({ fields: currentFields, created_by: editingEval.created_by });
+  var locked = gateLocked();
+  box.className = 'up-gate' + (from ? ' open' : '') + (from && !locked ? ' done' : '');
+  box.innerHTML = !from ? '' : '<div class="up-gate-text">' + (locked
+      ? '<b>Estimated lease numbers.</b> This evaluation came from the Selling Tool, so the lease payment, buyouts and totals are estimates, not Upstream\'s. You can save it now, but you cannot export it until you have replaced them with the real numbers from Upstream and ticked the box.'
+      : '<b>Upstream numbers confirmed.</b> Someone ticked that the lease numbers on this evaluation are the real ones from Upstream. If the Selling Tool sends new numbers to this evaluation later, the box clears again.')
+    + '</div><label><input type="checkbox" id="upConfirm"' + (locked ? '' : ' checked') + ' onchange="toggleUpstreamConfirm(this.checked)"> I have entered the actual numbers from Upstream</label>';
+  if (btn) { btn.classList.toggle('locked', locked); btn.title = locked ? 'Tick "I have entered the actual numbers from Upstream" first' : ''; }
+}
+function toggleUpstreamConfirm(on){
+  currentFields._upstreamConfirmed = !!on;
+  dirty = true;
+  renderUpstreamGate();
+  saveNow(true);
 }
 function backToDashboard(){
   saveNow(false);
@@ -1039,6 +1075,7 @@ function setSaveStatus(state){
 // ── PDF export — renders each page node (image + overlays) to canvas via
 // html2canvas, then stitches them into a single Letter-size PDF via jsPDF. ──
 async function exportPDF(){
+  if (gateLocked()) { showToast('Not yet. Replace the lease numbers with the real ones from Upstream, then tick the box at the top.'); return; }
   var btn = document.getElementById('exportBtn');
   btn.disabled = true; var origText = btn.textContent; btn.textContent = 'Exporting…';
   try {
@@ -1065,6 +1102,7 @@ async function exportPDF(){
     showToast('PDF export failed — see console.');
   }
   btn.disabled = false; btn.textContent = origText;
+  renderUpstreamGate();
 }
 
 // ══════════════════════════════════════════════════════════
