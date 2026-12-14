@@ -284,8 +284,7 @@ button,input,select,textarea{font-family:inherit;}
     <div class="login-badge"><img src="icons/icon-hub.png" alt="NAGeo" onerror="this.parentElement.style.display='none'"></div>
     <div class="login-title">NAGeo <span>Evaluations</span></div>
     <div class="login-sub">Customer proposal builder</div>
-    <input type="password" class="pin-input" id="pinInput" placeholder="PIN" maxlength="6" inputmode="numeric">
-    <button class="login-btn" onclick="doLogin()">Sign in</button>
+    <button class="login-btn" onclick="goHub()">Go to the hub</button>
     <div class="login-error" id="loginError"></div>
   </div>
 </div>
@@ -441,8 +440,8 @@ button,input,select,textarea{font-family:inherit;}
     <div class="del-dots"><span class="del-dot active" id="delDot1"></span><span class="del-dot" id="delDot2"></span></div>
     <div id="delStep1">
       <div class="modal-row">
-        <div class="modal-label">Step 1 of 2 — enter your PIN to confirm it's you</div>
-        <input type="password" class="modal-input" id="delPinInput" placeholder="PIN" maxlength="6" inputmode="numeric" onkeydown="if(event.key==='Enter')deleteEvalStep1()">
+        <div class="modal-label">Step 1 of 2 — enter your password to confirm it's you</div>
+        <input type="password" class="modal-input" id="delPinInput" placeholder="Password" autocomplete="current-password" onkeydown="if(event.key==='Enter')deleteEvalStep1()">
         <div class="del-error" id="delPinError"></div>
       </div>
       <div class="modal-btns">
@@ -575,30 +574,30 @@ async function loadTemplates(){
 }
 
 // ── Auth (same users table as the Leads site) ──
-var currentUser = null, users = [];
-async function loadUsers(){ var r = await sb.from('users').select('*').order('name'); users = r.data || []; }
-async function initAuth(){
-  var saved = localStorage.getItem('nageo_evals_user');
-  if (saved) { currentUser = JSON.parse(saved); showApp(); }
-  else { await loadUsers(); }
-}
-async function doLogin(){
-  var pin = document.getElementById('pinInput').value.trim();
-  if (!pin) { document.getElementById('loginError').textContent = 'Enter your PIN.'; return; }
-  if (!users.length) await loadUsers();
-  var user = users.find(function(u){ return u.pin === pin; });
-  if (!user) { document.getElementById('loginError').textContent = 'PIN not recognized.'; document.getElementById('pinInput').value=''; return; }
-  currentUser = user;
-  localStorage.setItem('nageo_evals_user', JSON.stringify(user));
-  showApp();
-}
-document.getElementById('pinInput').addEventListener('keydown', function(e){ if (e.key==='Enter') doLogin(); });
-function doLogout(){
-  currentUser = null; localStorage.removeItem('nageo_evals_user');
+var currentUser = null;
+var HUB_URL = 'https://northamericangeothermal.github.io/nageo-hub/', APP_KEY = 'evals';
+function goHub(){ location.replace(HUB_URL + '?next=' + encodeURIComponent(location.href)); }
+function showDenied(msg){
   document.getElementById('app').style.display='none';
   document.getElementById('loginScreen').style.display='flex';
-  document.getElementById('pinInput').value='';
+  document.getElementById('loginError').textContent = msg;
 }
+// One login for every NAGeo site: sign in at the hub. The database decides who may do what.
+async function initAuth(){
+  try {
+    var s = (await sb.auth.getSession()).data.session;
+    if (!s) { goHub(); return; }
+    var p = (await sb.from('staff_profiles').select('full_name,is_admin,active').eq('user_id', s.user.id).maybeSingle()).data;
+    if (!p || !p.active) { showDenied('This account does not have access. Ask Michael.'); return; }
+    if (!p.is_admin) {
+      var a = (await sb.from('staff_apps').select('app_key').eq('user_id', s.user.id).eq('app_key', APP_KEY).maybeSingle()).data;
+      if (!a) { showDenied('This account does not have access to Evaluations. Ask Michael.'); return; }
+    }
+    currentUser = { id: s.user.id, name: p.full_name, email: s.user.email };
+    showApp();
+  } catch (e) { showDenied('Could not check your sign-in. Reload, or go back to the hub.'); }
+}
+async function doLogout(){ try { await sb.auth.signOut(); } catch(e){} goHub(); }
 async function showApp(){
   document.getElementById('loginScreen').style.display='none';
   document.getElementById('app').style.display='block';
@@ -672,7 +671,7 @@ function renderDashboard(){
       + '</div>';
   }).join('');
 }
-// ── Delete evaluation — two-step confirmation: re-enter your PIN, then type
+// ── Delete evaluation — two-step confirmation: re-enter your password, then type
 // DELETE. The PIN check is against any current user's PIN (not just
 // whoever's currently signed in), same idea as the sign-in screen — it's
 // checking "does this person have a valid PIN," not "is this the exact
@@ -697,12 +696,11 @@ function closeDeleteEvalModal(){
   deleteEvalTarget = null;
 }
 async function deleteEvalStep1(){
-  var pin = document.getElementById('delPinInput').value.trim();
+  var pw = document.getElementById('delPinInput').value;
   var errEl = document.getElementById('delPinError');
-  if (!pin) { errEl.textContent = 'Enter a PIN.'; return; }
-  if (!users.length) await loadUsers();
-  var match = users.find(function(u){ return u.pin === pin; });
-  if (!match) { errEl.textContent = 'PIN not recognized.'; document.getElementById('delPinInput').value=''; return; }
+  if (!pw) { errEl.textContent = 'Enter your password.'; return; }
+  var chk = await sb.auth.signInWithPassword({ email: currentUser.email, password: pw });
+  if (chk.error) { errEl.textContent = 'Password not correct.'; document.getElementById('delPinInput').value=''; return; }
   errEl.textContent = '';
   document.getElementById('delStep1').style.display = 'none';
   document.getElementById('delStep2').style.display = 'block';
